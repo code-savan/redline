@@ -68,6 +68,7 @@ const STATIC_SPARKS: StaticSpark[] = Array.from({ length: 16 }, (_, i) => {
 
 export default function LuxuryMustangShowcase() {
   const mountRef = useRef<HTMLDivElement>(null);
+  const analyserCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const synthNodesRef = useRef<{
     lowOsc: OscillatorNode;
@@ -77,6 +78,7 @@ export default function LuxuryMustangShowcase() {
     highGain: GainNode;
     mainGain: GainNode;
     lowpassFilter: BiquadFilterNode;
+    analyser?: AnalyserNode;
   } | null>(null);
 
   // States
@@ -177,7 +179,12 @@ export default function LuxuryMustangShowcase() {
       highGain.connect(lowpassFilter);
       noiseGain.connect(lowpassFilter);
 
-      lowpassFilter.connect(mainGain);
+      // Connect Analyser for live frequency spectrum wave rendering
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      lowpassFilter.connect(analyser);
+
+      analyser.connect(mainGain);
       mainGain.connect(ctx.destination);
 
       lowOsc.start();
@@ -191,7 +198,8 @@ export default function LuxuryMustangShowcase() {
         lowGain,
         highGain,
         mainGain,
-        lowpassFilter
+        lowpassFilter,
+        analyser
       };
     } catch (e) {
       console.error('Failed to initialize engine synthetic audio node', e);
@@ -297,6 +305,131 @@ export default function LuxuryMustangShowcase() {
       synthNodesRef.current.mainGain.gain.setValueAtTime(targetGain, audioContextRef.current.currentTime);
     }
   }, [isAudioMuted, engineOn]);
+
+  // Synchronous real-time audio canvas drawer
+  useEffect(() => {
+    let animationId: number;
+    const canvas = analyserCanvasRef.current;
+    if (!canvas) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    // Set high resolution
+    const resizeCanvas = () => {
+      canvas.width = canvas.clientWidth * (window.devicePixelRatio || 1);
+      canvas.height = canvas.clientHeight * (window.devicePixelRatio || 1);
+    };
+    resizeCanvas();
+
+    const bufferLength = 128;
+    const dataArray = new Uint8Array(bufferLength);
+
+    const draw = () => {
+      animationId = requestAnimationFrame(draw);
+      
+      const width = canvas.width;
+      const height = canvas.height;
+      
+      // Clear canvas with subtle trail
+      ctx.fillStyle = 'rgba(6, 6, 8, 0.2)';
+      ctx.fillRect(0, 0, width, height);
+
+      // Drawing grid lines for high tech hud aesthetic
+      ctx.strokeStyle = '#ffffff04';
+      ctx.lineWidth = 1;
+      
+      // Draw 4 horizontal grid lines
+      for (let i = 1; i < 5; i++) {
+        const y = (height / 5) * i;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+      }
+      
+      // Draw 8 vertical grid lines
+      for (let i = 1; i < 9; i++) {
+        const x = (width / 9) * i;
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+        ctx.stroke();
+      }
+
+      if (engineOn && synthNodesRef.current?.analyser) {
+        const analyser = synthNodesRef.current.analyser;
+        analyser.getByteTimeDomainData(dataArray);
+
+        ctx.lineWidth = 2.5;
+        // Color of spectrum based on current paint color
+        ctx.strokeStyle = paint.hex;
+        ctx.shadowColor = paint.hex;
+        ctx.shadowBlur = 10;
+        
+        ctx.beginPath();
+
+        const sliceWidth = width / bufferLength;
+        let x = 0;
+
+        for (let i = 0; i < bufferLength; i++) {
+          const v = dataArray[i] / 128.0; // range 0 to 2
+          const y = v * (height / 2);
+
+          // Add random mechanical distortion if engine is revving
+          const revRipple = isRevving ? (Math.random() - 0.5) * 5 : 0;
+          
+          if (i === 0) {
+            ctx.moveTo(x, y + revRipple);
+          } else {
+            ctx.lineTo(x, y + revRipple);
+          }
+
+          x += sliceWidth;
+        }
+
+        ctx.lineTo(width, height / 2);
+        ctx.stroke();
+        ctx.shadowBlur = 0; // reset
+        
+        // Render secondary glowing center line
+        ctx.strokeStyle = '#ffffffa0';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        let xCenter = 0;
+        for (let i = 0; i < bufferLength; i++) {
+          const v = dataArray[i] / 128.0;
+          const y = v * (height / 2);
+          if (i === 0) {
+            ctx.moveTo(xCenter, y);
+          } else {
+            ctx.lineTo(xCenter, y);
+          }
+          xCenter += sliceWidth;
+        }
+        ctx.stroke();
+
+      } else {
+        // Render idle flat line
+        ctx.strokeStyle = '#ffffff10';
+        ctx.lineWidth = 1.5;
+        ctx.shadowBlur = 0;
+        ctx.beginPath();
+        ctx.moveTo(0, height / 2);
+        ctx.lineTo(width, height / 2);
+        ctx.stroke();
+      }
+    };
+
+    draw();
+
+    window.addEventListener('resize', resizeCanvas);
+
+    return () => {
+      cancelAnimationFrame(animationId);
+      window.removeEventListener('resize', resizeCanvas);
+    };
+  }, [engineOn, paint, isRevving]);
 
   // THREE.JS SCENE CREATION & MAIN TICK SYSTEM
   useEffect(() => {
@@ -439,11 +572,14 @@ export default function LuxuryMustangShowcase() {
     carGroup.add(grilleMesh);
 
     // 3. Iconic Triple-Bar Fastback LED Headlights (Left & Right)
-    const headlightLeftBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.05, 0.18), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    const headlightActiveMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const headlightInactiveMat = new THREE.MeshStandardMaterial({ color: 0x1d1d23, roughness: 0.6 });
+
+    const headlightLeftBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.05, 0.18), headlightActiveMat);
     headlightLeftBar.position.set(2.93, 0.72, 0.75);
     carGroup.add(headlightLeftBar);
 
-    const headlightRightBar = headlightLeftBar.clone();
+    const headlightRightBar = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.05, 0.18), headlightActiveMat);
     headlightRightBar.position.set(2.93, 0.72, -0.75);
     carGroup.add(headlightRightBar);
 
@@ -483,15 +619,21 @@ export default function LuxuryMustangShowcase() {
     carGroup.add(spoilerMesh);
 
     // 6. Signature Triple-Bar Vertical LED Mustang Taillights (Gloss Red)
+    const taillightActiveMat = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+    const taillightInactiveMat = new THREE.MeshStandardMaterial({ color: 0x220202, roughness: 0.6 });
+
+    const taillights: THREE.Mesh[] = [];
     const taillightBlockGroup = new THREE.Group();
     for (let i = -1; i <= 1; i++) {
-      const leftTaillightBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), new THREE.MeshBasicMaterial({ color: 0xff0000 }));
+      const leftTaillightBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), taillightInactiveMat);
       leftTaillightBar.position.set(-2.61, 0.72, 0.72 + i * 0.1);
       taillightBlockGroup.add(leftTaillightBar);
+      taillights.push(leftTaillightBar);
 
-      const rightTaillightBar = leftTaillightBar.clone();
+      const rightTaillightBar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.22, 0.04), taillightInactiveMat);
       rightTaillightBar.position.set(-2.61, 0.72, -0.72 + i * 0.1);
       taillightBlockGroup.add(rightTaillightBar);
+      taillights.push(rightTaillightBar);
     }
     carGroup.add(taillightBlockGroup);
 
@@ -508,6 +650,7 @@ export default function LuxuryMustangShowcase() {
 
     // 8. Wheels & Spin Tires (Front Left, Front Right, Rear Left, Rear Right)
     const wheels: THREE.Group[] = [];
+    const frontWheels: THREE.Group[] = [];
     const wheelPositions = [
       { x: 1.62, z: 1.04 },  // front left
       { x: 1.62, z: -1.04 }, // front right
@@ -521,7 +664,7 @@ export default function LuxuryMustangShowcase() {
     const wheelRimGeo = new THREE.CylinderGeometry(0.38, 0.38, 0.36, 12);
     wheelRimGeo.rotateX(Math.PI / 2);
 
-    wheelPositions.forEach((pos) => {
+    wheelPositions.forEach((pos, idx) => {
       const wGroup = new THREE.Group();
       wGroup.position.set(pos.x, 0.42, pos.z);
 
@@ -543,6 +686,9 @@ export default function LuxuryMustangShowcase() {
 
       carGroup.add(wGroup);
       wheels.push(wGroup);
+      if (idx < 2) {
+        frontWheels.push(wGroup);
+      }
     });
 
     // 9. Interactive Crimson Underglow Neon Glow
@@ -551,6 +697,35 @@ export default function LuxuryMustangShowcase() {
     const underglowMesh = new THREE.Mesh(underglowPlateGeo, underglowMaterial);
     underglowMesh.position.y = 0.035;
     carGroup.add(underglowMesh);
+
+    // Volumetric Headlight Beams (Using transparent cylinders that trace the spotlight path)
+    const beamGeo = new THREE.CylinderGeometry(0.01, 1.5, 12, 16, 1, true);
+    beamGeo.rotateX(Math.PI / 2);
+    beamGeo.translate(0, 0, 6); // shift start to end point
+    
+    const beamMaterial = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.12,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    
+    // We will position these at the headlights and point them forward (along X+ axis)
+    const leftBeam = new THREE.Mesh(beamGeo, beamMaterial);
+    leftBeam.position.set(2.93, 0.72, 0.75);
+    leftBeam.rotation.y = Math.PI / 2; // Point along X axis
+    carGroup.add(leftBeam);
+    
+    const rightBeam = leftBeam.clone();
+    rightBeam.position.set(2.93, 0.72, -0.75);
+    carGroup.add(rightBeam);
+
+    // Backfire Flash Light at the exhausts
+    const backfireLight = new THREE.PointLight(0xff5500, 0, 4);
+    backfireLight.position.set(-2.6, 0.22, 0);
+    scene.add(backfireLight);
 
     // Add car group into scene
     scene.add(carGroup);
@@ -621,6 +796,7 @@ export default function LuxuryMustangShowcase() {
     let clickY = 0;
     let rotX = 0;
     let rotY = 0;
+    let targetSteerAngle = 0;
 
     const canvasElement = renderer.domElement;
     
@@ -650,6 +826,9 @@ export default function LuxuryMustangShowcase() {
       carGroup.rotation.y += dx * 0.00755;
       carGroup.rotation.x = Math.max(-0.25, Math.min(0.25, carGroup.rotation.x + dy * 0.0055));
 
+      // Steer wheels proportional to drag rate delta
+      targetSteerAngle = Math.max(-0.45, Math.min(0.45, dx * 0.12));
+
       clickX = e.clientX;
       clickY = e.clientY;
     };
@@ -673,6 +852,7 @@ export default function LuxuryMustangShowcase() {
         const dy = e.touches[0].clientY - clickY;
         carGroup.rotation.y += dx * 0.01;
         carGroup.rotation.x = Math.max(-0.25, Math.min(0.25, carGroup.rotation.x + dy * 0.007));
+        targetSteerAngle = Math.max(-0.45, Math.min(0.45, dx * 0.15));
         clickX = e.touches[0].clientX;
         clickY = e.touches[0].clientY;
       }
@@ -707,6 +887,32 @@ export default function LuxuryMustangShowcase() {
       underglowMaterial.color.setHex(state.paintColor);
       sparkParticlesMat.color.setHex(state.paintColor === PAINT_OPTIONS[1].color ? 0xff4d00 : state.paintColor);
 
+      // Rotate front wheels smoothly based on user steering angle
+      if (!isMouseDown) {
+        targetSteerAngle = THREE.MathUtils.lerp(targetSteerAngle, 0, 0.12);
+      }
+      frontWheels.forEach((wheel) => {
+        wheel.rotation.y = targetSteerAngle;
+      });
+
+      // Swap physical headlight/taillight materials based on active triggers
+      const headMat = state.headlightsOn ? headlightActiveMat : headlightInactiveMat;
+      (headlightLeftBar as any).material = headMat;
+      (headlightRightBar as any).material = headMat;
+
+      const tailMat = state.headlightsOn || state.engineOn ? taillightActiveMat : taillightInactiveMat;
+      taillights.forEach((t) => {
+        (t as any).material = tailMat;
+      });
+
+      // Modulate Volumetric Headlight Beams
+      const beamsVisible = state.headlightsOn;
+      leftBeam.visible = beamsVisible;
+      rightBeam.visible = beamsVisible;
+      if (beamsVisible) {
+        beamMaterial.opacity = 0.08 + Math.sin(time * 35) * 0.03;
+      }
+
       // 2. Headlight settings
       spotHeadlightLeft.visible = state.headlightsOn;
       spotHeadlightRight.visible = state.headlightsOn;
@@ -725,6 +931,16 @@ export default function LuxuryMustangShowcase() {
           Math.sin(time * (rumbleFrequency + 15)) * vibrMagnitude,
           Math.cos(time * rumbleFrequency) * vibrMagnitude
         );
+
+        // Backfire combustion flash logic at high redline RPM
+        if (state.rpm > 6200 && Math.random() > 0.68 && state.exhaustLevel >= 2) {
+          backfireLight.intensity = 12 + Math.random() * 24;
+          underglowMaterial.opacity = 0.98;
+          sparkParticlesMat.size = 0.18;
+        } else {
+          backfireLight.intensity = THREE.MathUtils.lerp(backfireLight.intensity, 0, 0.15);
+          sparkParticlesMat.size = THREE.MathUtils.lerp(sparkParticlesMat.size, 0.08, 0.1);
+        }
 
         // Grid road helper velocity based on dynamic RPM
         const speedFactor = 0.15 + (state.rpm / 8000) * 1.45;
@@ -779,19 +995,23 @@ export default function LuxuryMustangShowcase() {
         // Engine off state - decay positions to zero drift
         carGroup.position.set(0, 0, 0);
         sparkPoints.visible = false;
+        backfireLight.intensity = 0;
       }
 
       // 4. Dynamic Interactive Underglow lighting glowing pulsing breathing animation
       if (state.underglowOn) {
         underglowMesh.visible = true;
-        underglowMaterial.opacity = 0.5 + Math.sin(time * 4.5) * 0.22;
+        // Blend backfire flash with underglow pulse
+        underglowMaterial.opacity = Math.max(underglowMaterial.opacity, 0.5 + Math.sin(time * 4.5) * 0.22);
       } else {
         underglowMesh.visible = false;
       }
 
       // 5. Spoiled wing raised actively on track mode
       const targetSpoilerY = state.exhaustLevel === 3 ? 1.06 : 0.94;
+      const targetSpoilerRotZ = state.exhaustLevel === 3 ? 0.22 : 0;
       spoilerMesh.position.y += (targetSpoilerY - spoilerMesh.position.y) * 0.12;
+      spoilerMesh.rotation.z += (targetSpoilerRotZ - spoilerMesh.rotation.z) * 0.12;
 
       // 6. Camera Orbit cinematic sweeps
       if (!isMouseDown) {
@@ -1517,6 +1737,22 @@ export default function LuxuryMustangShowcase() {
               >
                 {exhaustMode === 'track' ? 'Mode Active' : 'Switch Mode'}
               </button>
+            </div>
+          </div>
+
+          {/* GORGEOUS REAL-TIME ACTIVE RESONANCE WAVE VISUALIZER */}
+          <div className="w-full bg-[#040406]/50 border border-white/[0.05] p-6 rounded-xl flex flex-col items-center justify-center space-y-4 relative overflow-hidden mt-10" id="exhaust-resonance-visualizer">
+            <div className="absolute top-4 left-5 flex items-center space-x-2">
+              <span className={`w-1.5 h-1.5 rounded-full ${engineOn ? 'bg-red-500 animate-pulse shadow-[0_0_8px_#ef4444]' : 'bg-neutral-600'}`} />
+              <span className="font-mono text-[9px] text-neutral-500 uppercase tracking-widest">Exhaust Resonance Waveform</span>
+            </div>
+            
+            <canvas ref={analyserCanvasRef} className="w-full h-24 max-w-2xl bg-black/40 rounded-lg opacity-85 border border-white/[0.02] shadow-[inset_0_0_20px_rgba(0,0,0,0.8)] mt-4" />
+            
+            <div className="flex justify-between w-full max-w-2xl text-[8px] font-mono text-neutral-500 uppercase">
+              <span>Primary Resonance: {engineOn ? `${(rpm / 60).toFixed(1)} Hz` : '0.0 Hz'}</span>
+              <span>Bypass Valves: {exhaustMode === 'track' ? 'Open (100%)' : exhaustMode === 'sport' ? 'Active (45%)' : 'Closed (0%)'}</span>
+              <span>Engine Status: {engineOn ? 'Ignited' : 'Standby'}</span>
             </div>
           </div>
 
