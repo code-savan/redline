@@ -1,0 +1,6 @@
+{
+  "name": "Luxury Mustang Showcase",
+  "description": "An award-winning, high-end digital showcase for a luxury Mustang sports car featuring a interactive canvas particle fire simulator, fluid parallax scrolling, and exquisite typography.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
